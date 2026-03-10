@@ -697,10 +697,12 @@ watch(live2dExpressionEnabled, (enabled) => {
   const im = model.value.internalModel
   const mm = im.motionManager
   if (enabled) {
-    if (mm.expressionManager)
-    ;(mm as any).expressionManager = null
-    if (im.eyeBlink)
-    ;(im as any).eyeBlink = null
+    if (mm.expressionManager) {
+      ;(mm as any).expressionManager = null
+    }
+    if (im.eyeBlink) {
+      ;(im as any).eyeBlink = null
+    }
     internalModelRef.value = im
     initExpressionController(im).catch((err) => {
       console.warn('[Model.vue] Expression controller initialisation failed:', err)
