@@ -28,9 +28,10 @@ import { createCharacterService } from './services/characters'
 import { createChatService } from './services/chats'
 import { createConfigKVService } from './services/config-kv'
 import { createFluxService } from './services/flux'
+import { createFluxAuditService } from './services/flux-audit'
 import { createFluxWriteBack } from './services/flux-write-back'
+import { createLLMRequestLogService } from './services/llm-request-log'
 import { createProviderService } from './services/providers'
-import { createRequestLogService } from './services/request-log'
 import { createStripeService } from './services/stripe'
 import { ApiError, createInternalError } from './utils/error'
 import { getTrustedOrigin } from './utils/origin'
@@ -41,8 +42,9 @@ type ChatService = ReturnType<typeof createChatService>
 type ProviderService = ReturnType<typeof createProviderService>
 type FluxService = ReturnType<typeof createFluxService>
 type ConfigKVService = ReturnType<typeof createConfigKVService>
-type RequestLogService = ReturnType<typeof createRequestLogService>
+type LLMRequestLogService = ReturnType<typeof createLLMRequestLogService>
 type StripeDBService = ReturnType<typeof createStripeService>
+type FluxAuditService = ReturnType<typeof createFluxAuditService>
 
 type OtelMetrics = ReturnType<typeof initOtel>
 
@@ -52,7 +54,8 @@ interface AppDeps {
   chatService: ChatService
   providerService: ProviderService
   fluxService: FluxService
-  requestLogService: RequestLogService
+  fluxAuditService: FluxAuditService
+  requestLogService: LLMRequestLogService
   stripeService: StripeDBService
   configKV: ConfigKVService
   env: Env
@@ -65,6 +68,7 @@ function buildApp({
   chatService,
   providerService,
   fluxService,
+  fluxAuditService,
   requestLogService,
   stripeService,
   configKV,
@@ -143,7 +147,7 @@ function buildApp({
     /**
      * Flux routes.
      */
-    .route('/api/flux', createFluxRoutes(fluxService))
+    .route('/api/flux', createFluxRoutes(fluxService, fluxAuditService))
 
     /**
      * Stripe routes.
@@ -171,7 +175,7 @@ async function createApp() {
   })
 
   const db = injeca.provide('datastore:db', {
-    dependsOn: { env: parsedEnv },
+    dependsOn: { env: parsedEnv, lifecycle },
     build: async ({ dependsOn }) => {
       const { db: dbInstance, pool } = createDrizzle(dependsOn.env.DATABASE_URL)
       await dbInstance.execute('SELECT 1')
@@ -224,14 +228,19 @@ async function createApp() {
     build: ({ dependsOn }) => createStripeService(dependsOn.db),
   })
 
+  const fluxAuditService = injeca.provide('services:fluxAudit', {
+    dependsOn: { db },
+    build: ({ dependsOn }) => createFluxAuditService(dependsOn.db),
+  })
+
   const fluxService = injeca.provide('services:flux', {
-    dependsOn: { db, redis, configKV },
-    build: ({ dependsOn }) => createFluxService(dependsOn.db, dependsOn.redis, dependsOn.configKV),
+    dependsOn: { db, redis, configKV, fluxAuditService },
+    build: ({ dependsOn }) => createFluxService(dependsOn.db, dependsOn.redis, dependsOn.configKV, dependsOn.fluxAuditService),
   })
 
   const requestLogService = injeca.provide('services:requestLog', {
     dependsOn: { db },
-    build: ({ dependsOn }) => createRequestLogService(dependsOn.db),
+    build: ({ dependsOn }) => createLLMRequestLogService(dependsOn.db),
   })
 
   const fluxWriteBack = injeca.provide('services:fluxWriteBack', {
@@ -254,6 +263,7 @@ async function createApp() {
     chatService,
     providerService,
     fluxService,
+    fluxAuditService,
     requestLogService,
     stripeService,
     configKV,
@@ -267,6 +277,7 @@ async function createApp() {
     chatService: resolved.chatService,
     providerService: resolved.providerService,
     fluxService: resolved.fluxService,
+    fluxAuditService: resolved.fluxAuditService,
     requestLogService: resolved.requestLogService,
     stripeService: resolved.stripeService,
     configKV: resolved.configKV,
