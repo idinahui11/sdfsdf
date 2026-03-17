@@ -22,6 +22,7 @@
     "@guiiai/logg": "catalog:",
     "@proj-airi/server-sdk": "workspace:^",
     "@proj-airi/server-shared": "workspace:^",
+    "@rdjksp/node-napcat-ts": "catalog:",
     "@sliverp/qqbot": "latest",
     "@xsai-ext/providers": "catalog:",
     "@xsai/generate-speech": "catalog:",

@@ -30,7 +30,6 @@ export interface Module {
 export function useModulesList() {
   const { t } = useI18n()
 
-  // Initialize stores
   const consciousnessStore = useConsciousnessStore()
   const speechStore = useSpeechStore()
   const hearingStore = useHearingStore()
@@ -172,7 +171,6 @@ export function useModulesList() {
     }, {} as Record<string, Module[]>)
   })
 
-  // Define category display names
   const categoryNames = computed(() => ({
     essential: t('settings.pages.modules.categories.essential'),
     messaging: t('settings.pages.modules.categories.messaging'),

@@ -27,6 +27,7 @@ export default defineConfig({
     'crates/**',
     '**/drizzle/**',
     '**/.astro/**',
+    'CLAUDE.md', // Skip the symbolic link
   ],
 }, {
   rules: {
@@ -78,5 +79,21 @@ export default defineConfig({
         newlinesBetween: 1,
       },
     ],
+  },
+}, {
+  files: ['**/*.md'],
+  rules: {
+    'no-useless-return': 'off',
+  },
+}, {
+  files: ['.agents/**/*.md'],
+  rules: {
+    'no-console': 'off',
+    'markdown/heading-increment': 'off',
+    'style/indent-binary-ops': 'off',
+    'style/object-curly-spacing': 'off',
+    'vue/no-unused-vars': 'off',
+    'depend/ban-dependencies': 'off',
+    'ts/no-unsafe-function-type': 'off',
   },
 })

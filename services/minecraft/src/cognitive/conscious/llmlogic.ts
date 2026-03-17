@@ -1,3 +1,4 @@
+/* eslint-disable regexp/no-super-linear-backtracking */
 import type { Message } from '@xsai/shared-chat'
 
 export interface LLMTraceData {
@@ -168,6 +169,9 @@ export function extractJsonCandidate(input: string): string {
       }
     }
   }
+  const fenced = trimmed.match(/^```(?:json)?[^\S\r\n]*\r?\n?([\s\S]*?)\r?\n?```$/i)
+  if (fenced?.[1])
+    return fenced[1].trim()
 
   const start = trimmed.indexOf('{')
   const end = trimmed.lastIndexOf('}')

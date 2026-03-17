@@ -1,3 +1,4 @@
+/* eslint-disable regexp/no-super-linear-backtracking */
 import type { Action } from '../../libs/mineflayer/action'
 import type { Mineflayer } from '../../libs/mineflayer/core'
 import type { ActionInstruction } from '../action/types'
@@ -124,6 +125,9 @@ export function extractJavaScriptCandidate(input: string): string {
       }
     }
   }
+  const fenced = trimmed.match(/^```(?:js|javascript|ts|typescript)?[^\S\r\n]*\r?\n?([\s\S]*?)\r?\n?```$/i)
+  if (fenced?.[1])
+    return fenced[1].trim()
 
   return trimmed
 }

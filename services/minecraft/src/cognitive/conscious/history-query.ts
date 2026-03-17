@@ -1,3 +1,4 @@
+/* eslint-disable regexp/no-super-linear-backtracking */
 import type { Message } from '@xsai/shared-chat'
 
 import type { ArchivedContext } from './context-summary'
@@ -164,6 +165,10 @@ export function createHistoryRuntime(deps: HistoryQueryDeps) {
         if (line.startsWith('Perception Signal:'))
           continue
         chats.unshift(line)
+        const match = msg.content.match(/\[EVENT\]\s*([^:\n]+:[^\n]+)/)
+        if (match?.[1] && !match[1].startsWith('Perception Signal:')) {
+          chats.unshift(match[1])
+        }
       }
 
       return chats

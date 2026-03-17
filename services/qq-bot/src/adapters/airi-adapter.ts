@@ -12,7 +12,6 @@ import WebSocket from 'ws'
 
 import { useLogg } from '@guiiai/logg'
 import { ContextUpdateStrategy, Client as ServerChannel } from '@proj-airi/server-sdk'
-import { WebSocketEventSource } from '@proj-airi/server-shared/types'
 import { createOpenAI } from '@xsai-ext/providers/create'
 import { generateSpeech } from '@xsai/generate-speech'
 import { createUnAlibabaCloud, createUnDeepgram, createUnElevenLabs, createUnMicrosoft, createUnVolcengine } from 'unspeech'
@@ -868,13 +867,6 @@ export class QQAdapter {
 
     this.airiClient.send({
       type: 'input:text',
-      route: {
-        destinations: [
-          `plugin:${WebSocketEventSource.StageTamagotchi}`,
-          `plugin:${WebSocketEventSource.StageWeb}`,
-        ],
-        strategy: 'anycast',
-      },
       data: {
         text: outboundText,
         textRaw: rawContent,
@@ -1323,6 +1315,7 @@ export class QQAdapter {
     if (!this.authState?.appId) {
       throw new Error('QQ auth state unavailable: missing appId for OpenAPI request')
     }
+    log.log('正在执行发送逻辑，发送qq消息中')
 
     const headerStrategies: Array<Record<string, string>> = [
       {

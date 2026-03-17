@@ -140,6 +140,32 @@ describe('qQAdapter voice reply', () => {
     expect(lastArg.includes('…（后续内容已截断）')).toBe(true)
   })
 
+  it('routes QQ input to stage peers without anycast strategy', async () => {
+    const adapter = new QQAdapter({ qqToken: '1:2', airiToken: 'x', airiUrl: 'ws://localhost:1/ws' })
+    const send = vi.fn()
+    ;(adapter as any).airiClient.send = send
+
+    await (adapter as any).sendInputToAiri({
+      content: '你好',
+      rawContent: '你好',
+      context: {
+        kind: 'c2c',
+        messageId: 'm1',
+        userOpenId: 'u1',
+      },
+      senderDisplayName: 'QQ User',
+    })
+
+    expect(send).toHaveBeenCalledTimes(1)
+    const event = send.mock.calls[0]?.[0] as any
+    expect(event?.type).toBe('input:text')
+    expect(event?.route?.destinations).toEqual([
+      'plugin:proj-airi:stage-tamagotchi',
+      'plugin:proj-airi:stage-web',
+    ])
+    expect(event?.route?.strategy).toBeUndefined()
+  })
+
   it('limits concurrent TTS generation to 2', async () => {
     const adapter = new QQAdapter({ qqToken: '1:2', airiToken: 'x', airiUrl: 'ws://localhost:1/ws' })
     ;(adapter as any).ttsConfig = { providerId: 'openai-audio-speech', model: 'tts-1', voice: 'alloy', providerConfig: { apiKey: 'x', baseUrl: 'https://api.openai.com/v1/' } }

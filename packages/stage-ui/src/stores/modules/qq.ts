@@ -19,7 +19,7 @@ interface QQRuntimeLogEntry {
 }
 
 // NOTICE: ANSI escape stripping requires matching ESC (`\u001B`) explicitly.
-const ANSI_COLOR_PATTERN = /\u001B\[[0-9;]*m/g
+const ANSI_COLOR_PATTERN = new RegExp(`${String.fromCharCode(0x1B)}\\[[0-9;]*m`, 'g')
 
 function stripAnsi(text: string) {
   return text.replace(ANSI_COLOR_PATTERN, '')

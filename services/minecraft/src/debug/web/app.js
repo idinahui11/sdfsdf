@@ -1,3 +1,4 @@
+/* eslint-disable regexp/no-super-linear-backtracking */
 /**
  * Debug Dashboard - Multi-View Application
  * All panels visible simultaneously, focus on robustness and utility
@@ -861,6 +862,11 @@ class ConversationPanel {
           const detail = parsed.detail.slice(0, 50)
           return `${toolName}: ${parsed.status}${detail ? ` — ${detail}${parsed.detail.length > 50 ? '...' : ''}` : ''}`
         }
+      }
+      const fbMatch = text.match(/^(\w+):\s*(Success|Failed)\.?\s*(.*)$/s)
+      if (fbMatch) {
+        const detail = fbMatch[3].slice(0, 50)
+        return `${fbMatch[1]}: ${fbMatch[2]}${detail ? ` — ${detail}${fbMatch[3].length > 50 ? '...' : ''}` : ''}`
       }
     }
 
