@@ -1,6 +1,7 @@
 import type { Logg } from '@guiiai/logg'
 import type { Message } from '@xsai/shared-chat'
 
+import type { AiriBridge } from '../../airi/airi-bridge'
 import type { ConversationUpdateEvent } from '../../debug/types'
 import type { Action } from '../../libs/mineflayer/action'
 import type { TaskExecutor } from '../action/task-executor'
@@ -47,6 +48,7 @@ interface BrainDeps {
   logger: Logg
   taskExecutor: TaskExecutor
   reflexManager: ReflexManager
+  airiBridge: AiriBridge
 }
 
 interface QueuedEvent {
@@ -331,10 +333,20 @@ export class Brain {
 
     // Perception Handler
     this.unsubscribeEventBus = this.deps.eventBus.subscribe<PerceptionSignal>('conscious:signal:*', (event: TracedEvent<PerceptionSignal>) => {
+      // AIRI context updates are injected into conversation history without triggering a full cognitive cycle
+      if (event.payload.type === 'airi_context') {
+        this.conversationHistory.push({
+          role: 'user',
+          content: `[AIRI_CONTEXT] ${event.payload.description}`,
+        })
+        this.deps.logger.log('INFO', `Brain: Injected AIRI context: ${event.payload.description.slice(0, 80)}`)
+        return
+      }
+
       this.enqueueEvent(bot, {
         type: 'perception',
         payload: event.payload,
-        source: { type: 'minecraft', id: event.payload.sourceId ?? 'perception' },
+        source: { type: event.payload.sourceId === 'airi' ? 'airi' : 'minecraft', id: event.payload.sourceId ?? 'perception' },
         timestamp: Date.now(),
       }).catch(err => this.deps.logger.withError(err).error('Brain: Failed to process perception event'))
     })
@@ -402,6 +414,24 @@ export class Brain {
     this.deps.taskExecutor.on('action:failed', this.onActionFailed)
 
     this.deps.logger.log('INFO', 'Brain: Online.')
+
+    // Report bot startup state to AIRI
+    const pos = bot.bot.entity?.position
+    const posStr = pos ? `x: ${pos.x.toFixed(1)}, y: ${pos.y.toFixed(1)}, z: ${pos.z.toFixed(1)}` : 'unknown'
+    const health = bot.bot.health ?? 20
+    const gameMode = bot.bot.game?.gameMode ?? 'unknown'
+    const otherPlayers = Object.keys(bot.bot.players ?? {}).filter(n => n !== bot.username)
+    const playersStr = otherPlayers.length > 0 ? otherPlayers.join(', ') : 'none'
+    this.deps.airiBridge.sendContextUpdate(
+      [
+        `Bot online: ${bot.username}`,
+        `Server: ${config.bot.host}:${config.bot.port}`,
+        `Position: ${posStr}`,
+        `Health: ${health}/20, Mode: ${gameMode}`,
+        `Other players online: ${playersStr}`,
+      ].join('\n'),
+      ['startup', bot.username],
+    )
   }
 
   public destroy(): void {
@@ -606,6 +636,9 @@ export class Brain {
       text: `Entered context: "${normalizedLabel}"`,
     })
 
+    // Notify AIRI that a new task context has started
+    this.deps.airiBridge.sendContextUpdate(`Started task: ${normalizedLabel}`, [normalizedLabel])
+
     return { ok: true, label: normalizedLabel, turnId: this.turnCounter }
   }
 
@@ -686,6 +719,12 @@ export class Brain {
         endTurnId,
       },
     })
+
+    // Notify AIRI about the completed task context
+    this.deps.airiBridge.sendContextUpdate(
+      `Completed task "${label}": ${summaryText}`,
+      [label],
+    )
 
     return {
       ok: true,
@@ -969,6 +1008,10 @@ export class Brain {
       enterContext: (label: string) => this.enterContext(label),
       exitContext: (summary?: string) => this.exitContext(summary),
       history: this.historyRuntime,
+      notifyAiri: (headline: string, note?: string, urgency?: 'immediate' | 'soon' | 'later') =>
+        this.deps.airiBridge.sendNotify(headline, note, urgency),
+      updateAiriContext: (text: string, hints?: string[], lane?: string) =>
+        this.deps.airiBridge.sendContextUpdate(text, hints, lane),
     }
   }
 
@@ -979,6 +1022,13 @@ export class Brain {
     return signal.type === 'chat_message'
   }
 
+  private isAiriCommandEvent(event: BotEvent): boolean {
+    if (event.type !== 'perception')
+      return false
+    const signal = event.payload as PerceptionSignal
+    return signal.type === 'airi_command'
+  }
+
   private getNoActionBudgetState(): NoActionBudgetState {
     return {
       remaining: this.noActionFollowupBudgetRemaining,
@@ -987,7 +1037,7 @@ export class Brain {
     }
   }
 
-  private resetNoActionFollowupBudget(reason: 'player_chat' | 'manual'): NoActionBudgetState {
+  private resetNoActionFollowupBudget(reason: 'player_chat' | 'manual' | 'airi_command'): NoActionBudgetState {
     this.noActionFollowupBudgetRemaining = NO_ACTION_FOLLOWUP_BUDGET_DEFAULT
     this.noActionFollowupLastSignature = null
     this.noActionFollowupStagnationCount = 0
@@ -1977,6 +2027,8 @@ export class Brain {
       return
     if (this.isPlayerChatEvent(event))
       this.resetNoActionFollowupBudget('player_chat')
+    if (this.isAiriCommandEvent(event))
+      this.resetNoActionFollowupBudget('airi_command')
 
     const turnId = ++this.turnCounter
     this.maybeActivateErrorBurstGuard(bot, event, turnId)
