@@ -135,9 +135,7 @@ onMounted(async () => {
   serverChannelSettingsStore.websocketTlsConfig = serverChannelConfig.tlsConfig
 
   await serverChannelStore.initialize({ possibleEvents: ['ui:configure'] }).catch(err => console.error('Failed to initialize Mods Server Channel in App.vue:', err))
-  void qqStore.initializeAutoConnect().catch((error) => {
-    console.error('Failed to initialize QQ auto-connect in App.vue:', error)
-  })
+  void qqStore.initializeAutoConnect()
   await contextBridgeStore.initialize()
   characterOrchestratorStore.initialize()
   await startTrackingCursorPoint()

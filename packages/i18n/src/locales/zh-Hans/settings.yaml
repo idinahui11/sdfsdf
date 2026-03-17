@@ -395,6 +395,42 @@ pages:
       napcat-ws-url: NapCat WebSocket 地址
       napcat-ws-url-description: NapCat 提供的 WebSocket 接入地址
       napcat-ws-url-placeholder: 输入 NapCat WebSocket 地址，例如 ws://127.0.0.1:3001
+      napcat-access-token:
+        label: NapCat 访问令牌
+        description: 用于 NapCat API 鉴权的令牌
+        placeholder: 输入令牌
+      napcat-group-at-only:
+        label: 仅处理 @ 我的群消息
+        description: 开启后，在群聊中只会响应明确 @ 机器人的消息（官方机器人默认行为）
+      master-account:
+        title: 主账号绑定
+        description: 请在 QQ 中向机器人私聊发送 `#绑定主账号` 进行配置。当配置了主账号后，AI 可以执行主动消息推送（无需被动回复）。官方机器人更换 AppID 时会自动清除，Napcat 则保留。
+        status: 当前主账号
+        not-bound: '未绑定，请私聊发送 #绑定主账号'
+        update-btn: 重新绑定 (清除当前记录)
+      ai-girlfriend:
+        label: AI 女友模式
+        description: 开启后，禁用固定的语音配置，在回复时随机使用文本、语音、图片表情包。AI将根据日期和时间，自主安排当天的多条主动消息（如邀请打游戏、吃饭提醒等）。如果你要求AI每天提醒你某事，通过 QQ 内要求提醒的会自动推送到该用户，而 AI 主动规划的消息会自动推送到主账号。
+      emoji-manager:
+        title: 表情包管理
+        description: 您可以在此处管理表情包，无需连接 QQ 即可配置。文件夹名称将作为情绪名称提交给大模型，让大模型自主选择当前状态适合发送什么类型的表情包（例如“开心”、“生气”）。当一个情绪目录下有多张图片时，则随机发送一张图片
+        server-not-connected: 表情包服务器未连接。请确保 QQ 机器人模块已启用。
+        new-context-folder:
+          label: 新表情包目录
+          placeholder: 例如：happy, angry
+        create-folder: 创建
+        images-in-context: '"{context}" 中的图片'
+        upload-image: 上传图片
+        uploading: 上传中...
+        no-images: 暂无图片。上传一个吧！
+        delete: 删除
+        folder-created: 目录已创建
+        failed-create-folder: 创建目录失败
+        failed-load-emojis: 加载表情包目录失败
+        image-uploaded: 图片已上传
+        upload-failed: 上传失败
+        image-deleted: 图片已删除
+        failed-delete-image: 删除图片失败
       voice-reply-mode: 回复发送模式
       voice-reply-mode-description: 选择回复发送方式；未配置发声模块时会自动回退为仅文本
       voice-reply-modes:

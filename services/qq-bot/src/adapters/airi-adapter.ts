@@ -1,10 +1,13 @@
+import type { Server } from 'node:http'
+
 import type { WebSocketEvent } from '@proj-airi/server-shared/types'
 
 import process, { env } from 'node:process'
 
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -15,6 +18,9 @@ import { ContextUpdateStrategy, Client as ServerChannel } from '@proj-airi/serve
 import { createOpenAI } from '@xsai-ext/providers/create'
 import { generateSpeech } from '@xsai/generate-speech'
 import { createUnAlibabaCloud, createUnDeepgram, createUnElevenLabs, createUnMicrosoft, createUnVolcengine } from 'unspeech'
+
+import { EmojiManager } from '../managers/emoji-manager'
+import { NapcatClient } from './napcat-client'
 
 const log = useLogg('QQAdapter').useGlobalConfig()
 
@@ -47,8 +53,29 @@ interface QQModuleConfig {
   enabled?: boolean
   method?: 'official' | 'napcat'
   officialToken?: string
+  officialMasterUserId?: string
+  napcat?: {
+    baseUrl?: string
+    accessToken?: string
+    groupAtOnly?: boolean
+    masterUserId?: string
+    reconnect?: {
+      enable?: boolean
+      attempts?: number
+      delay?: number
+    }
+  }
   voiceReplyMode?: QQVoiceReplyMode
   tts?: QQTtsConfig
+  stt?: QQSttConfig
+  aiGirlfriendMode?: boolean
+}
+
+interface QQSttConfig {
+  providerId: string
+  providerConfig?: Record<string, unknown>
+  model: string
+  language?: string
 }
 
 type QQVoiceReplyMode = 'text' | 'voice' | 'both'
@@ -154,9 +181,21 @@ function isQQModuleConfig(config: unknown): config is QQModuleConfig {
   const enabledOk = typeof c.enabled === 'boolean' || typeof c.enabled === 'undefined'
   const methodOk = c.method === 'official' || c.method === 'napcat' || typeof c.method === 'undefined'
   const tokenOk = typeof c.officialToken === 'string' || typeof c.officialToken === 'undefined'
+  const napcatOk = typeof c.napcat === 'undefined' || (typeof c.napcat === 'object' && c.napcat !== null)
   const voiceReplyModeOk = c.voiceReplyMode === 'text' || c.voiceReplyMode === 'voice' || c.voiceReplyMode === 'both' || typeof c.voiceReplyMode === 'undefined'
   const ttsOk = typeof c.tts === 'undefined' || isQQTtsConfig(c.tts)
-  return enabledOk && methodOk && tokenOk && voiceReplyModeOk && ttsOk
+  const sttOk = typeof c.stt === 'undefined' || isQQSttConfig(c.stt)
+  return enabledOk && methodOk && tokenOk && napcatOk && voiceReplyModeOk && ttsOk && sttOk
+}
+
+function isQQSttConfig(value: unknown): value is QQSttConfig {
+  if (typeof value !== 'object' || value === null)
+    return false
+  const v = value as Record<string, unknown>
+  const providerOk = typeof v.providerId === 'string' && v.providerId.trim().length > 0
+  const modelOk = typeof v.model === 'string' && v.model.trim().length > 0
+  const providerConfigOk = typeof v.providerConfig === 'undefined' || (typeof v.providerConfig === 'object' && v.providerConfig !== null)
+  return providerOk && modelOk && providerConfigOk
 }
 
 function isQQTtsConfig(value: unknown): value is QQTtsConfig {
@@ -338,6 +377,8 @@ export class QQAdapter {
   private authState: QQAuthState | null = null
   private voiceReplyMode: QQVoiceReplyMode = 'text'
   private ttsConfig: QQTtsConfig | null = null
+  private sttConfig: QQSttConfig | null = null
+  private napcatGroupAtOnly = true
   private readonly ttsProviderCache = new Map<string, any>()
   private readonly voiceSendQueueByMessage = new Map<string, Promise<void>>()
   private readonly ttsSemaphore = new Semaphore(2)
@@ -348,10 +389,25 @@ export class QQAdapter {
   private readonly recentlyForwardedMessageIds = new Map<string, number>()
   private readonly recentlyRepliedMessageIds = new Map<string, number>()
 
+  private napcatClient: NapcatClient | null = null
+  private readonly emojiManager: EmojiManager
+  private httpServer: Server | null = null
+  private emojiServerPort: number | null = null
+
+  private officialMasterUserId: string | null = null
+  private napcatMasterUserId: string | null = null
+  private aiGirlfriendMode = false
+  private scheduleCheckTimer: ReturnType<typeof setInterval> | null = null
+  private scheduledTasks: { time: string, message: string, targetUserId: string, targetMethod: 'official' | 'napcat' }[] = []
+  private lastGreetingTime: string | null = null
+  private dailyPlanTriggered = false
+
   constructor(config: QQAdapterConfig) {
     this.configuredToken = config.qqToken?.trim() ?? ''
     this.authState = this.buildInitialAuthState(this.configuredToken)
     this.moduleEnabled = !!this.authState
+    this.emojiManager = new EmojiManager()
+    void this.emojiManager.init()
 
     this.airiClient = new ServerChannel({
       name: 'qq',
@@ -428,15 +484,210 @@ export class QQAdapter {
   }
 
   private emitModuleStatus(phase: 'preparing' | 'configured' | 'ready' | 'failed', reason?: string, details?: Record<string, unknown>) {
+    const finalDetails = { ...details }
+    if (this.emojiServerPort) {
+      finalDetails.emojiServerPort = this.emojiServerPort
+    }
     this.airiClient.send({
       type: 'module:status',
       data: {
         identity: QQ_MODULE_IDENTITY,
         phase,
         reason,
-        details,
+        details: finalDetails,
       },
     } as WebSocketEvent)
+  }
+
+  private async startEmojiServer(): Promise<void> {
+    if (this.httpServer)
+      return
+
+    return new Promise((resolve, reject) => {
+      this.httpServer = createServer(async (req, res) => {
+        // CORS
+        res.setHeader('Access-Control-Allow-Origin', '*')
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204)
+          res.end()
+          return
+        }
+
+        const url = new URL(req.url ?? '', `http://${req.headers.host}`)
+        const path = url.pathname
+
+        try {
+          if (path === '/emojis' && req.method === 'GET') {
+            const contexts = await this.emojiManager.listContexts()
+            const result = await Promise.all(contexts.map(async c => ({
+              ...c,
+              images: await this.emojiManager.listImages(c.name),
+            })))
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify(result))
+            return
+          }
+
+          if (path === '/emojis/file' && req.method === 'GET') {
+            const context = url.searchParams.get('context')
+            const name = url.searchParams.get('name')
+            if (!context || !name)
+              throw new Error('Missing context or name')
+
+            const filePath = await this.emojiManager.getImagePath(context, name)
+            if (!filePath) {
+              res.writeHead(404)
+              res.end('Not Found')
+              return
+            }
+
+            const content = await readFile(filePath)
+            // Determine content type
+            const ext = name.split('.').pop()?.toLowerCase()
+            let contentType = 'application/octet-stream'
+            if (ext === 'png')
+              contentType = 'image/png'
+            else if (ext === 'jpg' || ext === 'jpeg')
+              contentType = 'image/jpeg'
+            else if (ext === 'gif')
+              contentType = 'image/gif'
+            else if (ext === 'webp')
+              contentType = 'image/webp'
+
+            res.writeHead(200, { 'Content-Type': contentType })
+            res.end(content)
+            return
+          }
+
+          if (path === '/emojis/folder' && req.method === 'POST') {
+            const body = await this.readJsonBody<{ name: string }>(req)
+            if (!body.name)
+              throw new Error('Missing name')
+            await this.emojiManager.createContext(body.name)
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true }))
+            return
+          }
+
+          if (path === '/emojis/upload' && req.method === 'POST') {
+            const body = await this.readJsonBody<{ context: string, name: string, data: string }>(req)
+            if (!body.context || !body.name || !body.data)
+              throw new Error('Missing fields')
+
+            const buffer = Buffer.from(body.data, 'base64')
+            await this.emojiManager.saveImage(body.context, body.name, buffer)
+
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true }))
+            return
+          }
+
+          if (path === '/emojis' && req.method === 'DELETE') {
+            const body = await this.readJsonBody<{ context: string, name: string }>(req)
+            if (!body.context || !body.name)
+              throw new Error('Missing fields')
+            await this.emojiManager.deleteImage(body.context, body.name)
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true }))
+            return
+          }
+
+          res.writeHead(404)
+          res.end('Not Found')
+        }
+        catch (error) {
+          log.error('Emoji server error', error)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+        }
+      })
+
+      this.httpServer.listen(0, () => {
+        const addr = this.httpServer?.address()
+        if (addr && typeof addr === 'object') {
+          this.emojiServerPort = addr.port
+          log.log(`Emoji server listening on port ${this.emojiServerPort}`)
+        }
+        resolve()
+      })
+
+      this.httpServer.on('error', (err) => {
+        log.withError(err).error('Emoji server failed to start')
+        reject(err)
+      })
+    })
+  }
+
+  private async readJsonBody<T>(req: any): Promise<T> {
+    return new Promise((resolve, reject) => {
+      let data = ''
+      req.on('data', (chunk: any) => data += chunk)
+      req.on('end', () => {
+        try {
+          resolve(JSON.parse(data))
+        }
+        catch (e) {
+          reject(e)
+        }
+      })
+      req.on('error', reject)
+    })
+  }
+
+  private startScheduleChecker() {
+    if (this.scheduleCheckTimer) {
+      clearInterval(this.scheduleCheckTimer)
+    }
+    this.scheduleCheckTimer = setInterval(() => {
+      if (!this.aiGirlfriendMode)
+        return
+
+      const now = new Date()
+      const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+
+      // Check scheduled tasks
+      const pendingTasks = this.scheduledTasks.filter(t => t.time === currentHHMM)
+      if (pendingTasks.length > 0) {
+        this.scheduledTasks = this.scheduledTasks.filter(t => t.time !== currentHHMM)
+        for (const task of pendingTasks) {
+          log.log(`Triggering scheduled task: ${task.message} for user ${task.targetUserId}`)
+          this.triggerProactiveMessage(`[System] It's time for the scheduled task: ${task.message}. Please notify the user naturally.`, task.targetUserId, task.targetMethod)
+        }
+      }
+
+      // Proactive daily planning prompt
+      if (!this.dailyPlanTriggered) {
+        this.dailyPlanTriggered = true
+        const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+        const today = days[now.getDay()]
+        const prompt = `[System] Today is ${today}. Please proactively generate a schedule of proactive messages for today. Use the [SCHEDULE:HH:mm:message] format multiple times if you want to send messages at different times (e.g., asking to play games, reminding for lunch, or sharing a thought). Make it natural and varied, and send a morning greeting right now!`
+        this.triggerProactiveMessage(prompt)
+      }
+    }, 60 * 1000) // Check every minute
+  }
+
+  private triggerProactiveMessage(prompt: string, specificUserId?: string, _specificMethod?: 'official' | 'napcat') {
+    if (!this.moduleEnabled)
+      return
+    const masterId = specificUserId || (this.method === 'napcat' ? this.napcatMasterUserId : this.officialMasterUserId)
+    if (!masterId)
+      return
+
+    const context: QQInputContext = {
+      kind: 'c2c',
+      messageId: `proactive-${Date.now()}`,
+      userOpenId: masterId,
+    }
+
+    this.sendInputToAiri({
+      content: prompt,
+      rawContent: prompt,
+      context,
+      senderDisplayName: 'System',
+    }).catch(e => log.error('Failed to trigger proactive message', e))
   }
 
   private async applyConfiguration(config: QQModuleConfig): Promise<void> {
@@ -446,21 +697,84 @@ export class QQAdapter {
     this.configuredToken = config.officialToken?.trim() ?? ''
     this.voiceReplyMode = config.voiceReplyMode ?? 'text'
     this.ttsConfig = config.tts ?? null
+    this.sttConfig = config.stt ?? null
+    this.napcatGroupAtOnly = config.napcat?.groupAtOnly ?? true
+    this.officialMasterUserId = config.officialMasterUserId ?? null
+    this.napcatMasterUserId = config.napcat?.masterUserId ?? null
+    this.aiGirlfriendMode = config.aiGirlfriendMode ?? false
+
+    this.startScheduleChecker()
+
+    // Start Emoji Server if not running
+    await this.startEmojiServer()
 
     if (!this.moduleEnabled) {
       log.log('QQ module disabled by configuration.')
       this.emitModuleStatus('configured', 'QQ module disabled')
       this.gatewayReady = false
       await this.disconnectGateway()
+      if (this.napcatClient) {
+        await this.napcatClient.disconnect()
+        this.napcatClient = null
+      }
       return
     }
 
-    if (this.method !== 'official') {
-      log.warn('QQ module is configured with NapCat method. Official adapter will stay idle.')
-      this.emitModuleStatus('configured', 'NapCat mode selected, official runtime idle')
-      this.gatewayReady = false
-      await this.disconnectGateway()
+    if (this.method === 'napcat') {
+      log.log('Configuring Napcat client...')
+      await this.disconnectGateway() // Ensure official is off
+
+      if (!config.napcat?.baseUrl || !config.napcat?.accessToken) {
+        log.warn('Napcat config missing baseUrl or accessToken')
+        this.emitModuleStatus('configured', 'Napcat configured but waiting for full connection settings')
+        return
+      }
+
+      if (this.napcatClient) {
+        await this.napcatClient.disconnect()
+      }
+
+      this.napcatClient = new NapcatClient({
+        baseUrl: config.napcat.baseUrl,
+        accessToken: config.napcat.accessToken,
+        reconnection: config.napcat.reconnect,
+      })
+
+      this.napcatClient.on('ready', () => {
+        this.emitModuleStatus('ready', 'Napcat connected', {
+          emojiServerPort: this.emojiServerPort,
+        })
+      })
+
+      this.napcatClient.on('close', () => {
+        this.emitModuleStatus('failed', 'Napcat disconnected')
+      })
+
+      this.napcatClient.on('error', (err: any) => {
+        log.withError(err).error('Napcat client error')
+      })
+
+      this.napcatClient.on('message', async (context: any) => {
+        await this.handleNapcatMessage(context)
+      })
+
+      // Also listen for notices/requests if needed
+      // this.napcatClient.on('notice', ...)
+
+      try {
+        await this.napcatClient.connect()
+        this.emitModuleStatus('configured', 'Napcat connecting...')
+      }
+      catch {
+        this.emitModuleStatus('failed', 'Napcat connection failed')
+      }
       return
+    }
+
+    // Official Method
+    if (this.napcatClient) {
+      await this.napcatClient.disconnect()
+      this.napcatClient = null
     }
 
     const parsed = parseOfficialToken(this.configuredToken)
@@ -479,8 +793,178 @@ export class QQAdapter {
     }
 
     log.log(`QQ official credentials loaded: appId=${parsed.appId}`)
-    this.emitModuleStatus('configured', 'QQ official credentials accepted')
+    this.emitModuleStatus('configured', 'QQ official credentials accepted', {
+      emojiServerPort: this.emojiServerPort,
+    })
     await this.connectGateway()
+  }
+
+  private async handleNapcatMessage(context: any): Promise<void> {
+    // Implement Napcat message handling (Text, Voice, Image)
+    // Extract content and call sendInputToAiri
+
+    // Basic structure for OneBot 11 message
+    const messageType = context.message_type // 'group' or 'private'
+    const messageId = context.message_id
+    const userId = context.user_id
+    const groupId = context.group_id
+    const sender = context.sender
+    const rawMessage = context.raw_message
+
+    // Check if it's a message we care about
+    if (messageType !== 'group' && messageType !== 'private')
+      return
+
+    // Handle Voice
+    // OneBot 11 segment: { type: 'record', data: { file: '...', url: '...' } }
+    // Or in message array.
+    // Node-Napcat-TS might normalize it.
+
+    let textContent = ''
+    let voiceUrl = ''
+    let isAtMe = false
+
+    if (Array.isArray(context.message)) {
+      for (const seg of context.message) {
+        if (seg.type === 'text') {
+          textContent += seg.data.text
+        }
+        else if (seg.type === 'record') {
+          voiceUrl = seg.data.url || seg.data.file // url usually exists for http download
+        }
+        else if (seg.type === 'at' && String(seg.data.qq) === String(context.self_id)) {
+          isAtMe = true
+        }
+      }
+    }
+    else if (typeof context.message === 'string') {
+      textContent = context.message
+      // Naive @ detection in string fallback
+      if (context.self_id && textContent.includes(`[CQ:at,qq=${context.self_id}]`)) {
+        isAtMe = true
+      }
+    }
+
+    if (messageType === 'group' && this.napcatGroupAtOnly && !isAtMe) {
+      return
+    }
+
+    if (messageType === 'private' && textContent.trim() === '#绑定主账号') {
+      if (this.napcatMasterUserId) {
+        await this.napcatClient!.sendPrivateMsg(Number(userId), [{ type: 'text', data: { text: '已配置主账号' } }])
+      }
+      else {
+        this.napcatMasterUserId = String(userId)
+        await this.napcatClient!.sendPrivateMsg(Number(userId), [{ type: 'text', data: { text: '绑定成功' } }])
+        this.emitModuleStatus('ready', 'Master account bound', {
+          masterUserId: this.napcatMasterUserId,
+          method: 'napcat',
+        })
+      }
+      return
+    }
+
+    const qqContext: QQInputContext = {
+      kind: messageType === 'group' ? 'group' : 'c2c',
+      messageId: String(messageId),
+      userOpenId: String(userId),
+      groupOpenId: groupId ? String(groupId) : undefined,
+    }
+
+    if (voiceUrl) {
+      // Voice handling
+      if (!this.sttConfig) {
+        log.log('Voice message received but STT not configured, ignoring.')
+        return
+      }
+
+      try {
+        // Download voice
+        const response = await fetch(voiceUrl)
+        const arrayBuffer = await response.arrayBuffer()
+        const buffer = Buffer.from(arrayBuffer)
+
+        // Transcribe
+        // Use unspeech or similar
+        // Since I cannot easily import transcription provider dynamically without proper factory,
+        // I'll assume we use OpenAI compatible for now as fallback or check sttConfig
+
+        // TODO: Implement actual transcription call using sttConfig
+        // For now, I'll mock it or use a simple implementation if possible.
+        // But I need to deliver "Voice Message Processing".
+
+        // I'll create a helper method `transcribeAudio` similar to `generateSpeechAudio`.
+        const text = await this.transcribeAudio(buffer, this.sttConfig)
+        if (text) {
+          textContent = text
+          log.log(`Voice transcribed: ${text}`)
+        }
+        else {
+          log.warn('Transcription failed or returned empty')
+          return
+        }
+      }
+      catch (e) {
+        log.withError(e as Error).error('Failed to process voice message')
+        return
+      }
+    }
+
+    if (!textContent)
+      return
+
+    await this.sendInputToAiri({
+      content: textContent,
+      rawContent: rawMessage,
+      context: qqContext,
+      senderDisplayName: sender?.nickname || sender?.card || 'Unknown',
+    })
+  }
+
+  private async transcribeAudio(audio: Buffer, config: QQSttConfig): Promise<string | null> {
+    // Basic implementation for OpenAI compatible STT
+    // Need to construct multipart/form-data request
+    // node-fetch or native fetch with FormData (Node 18+)
+
+    const providerId = config.providerId
+    const providerConfig = config.providerConfig || {}
+
+    if (providerId === 'openai-compatible-audio-transcription' || providerId === 'openai-audio-transcription') {
+      const apiKey = providerConfig.apiKey as string
+      const baseUrl = providerConfig.baseUrl as string || 'https://api.openai.com/v1'
+      const model = config.model
+
+      const formData = new FormData()
+      const blob = new Blob([audio], { type: 'audio/wav' }) // Assume wav or let API detect
+      formData.append('file', blob, 'audio.wav')
+      formData.append('model', model)
+      if (config.language)
+        formData.append('language', config.language)
+
+      try {
+        const res = await fetch(`${baseUrl}/audio/transcriptions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: formData,
+        })
+
+        if (!res.ok) {
+          const errText = await res.text()
+          throw new Error(`STT API Error: ${res.status} ${errText}`)
+        }
+
+        const data = await res.json() as { text: string }
+        return data.text
+      }
+      catch (e) {
+        log.withError(e as Error).error('STT request failed')
+        return null
+      }
+    }
+
+    return null
   }
 
   private async ensureAccessToken(): Promise<string> {
@@ -777,6 +1261,21 @@ export class QQAdapter {
     if (!text)
       return
 
+    if (text === '#绑定主账号') {
+      if (this.officialMasterUserId) {
+        await this.sendQQReply(await this.ensureAccessToken(), { kind: 'c2c', messageId: event.id, userOpenId }, '已配置主账号')
+      }
+      else {
+        this.officialMasterUserId = userOpenId
+        await this.sendQQReply(await this.ensureAccessToken(), { kind: 'c2c', messageId: event.id, userOpenId }, '绑定成功')
+        this.emitModuleStatus('ready', 'Master account bound', {
+          masterUserId: this.officialMasterUserId,
+          method: 'official',
+        })
+      }
+      return
+    }
+
     const context: QQInputContext = {
       kind: 'c2c',
       messageId: event.id,
@@ -865,6 +1364,13 @@ export class QQAdapter {
     log.log(`[QQ->AIRI:text] ${outboundText || '00000'}`)
     log.log(`Forwarding QQ message to AIRI: kind=${context.kind}, sessionId=${sessionId}, messageId=${context.messageId}`)
 
+    let finalContextNotice = contextNotice
+    if (this.aiGirlfriendMode) {
+      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+      const today = days[new Date().getDay()]
+      finalContextNotice += `\n[System] You are in AI Girlfriend mode. Today is ${today}. Current time is ${new Date().toLocaleString()}. You can use [SCHEDULE:HH:mm:message] in your response to schedule a proactive task or message (e.g. [SCHEDULE:12:00:Let's eat lunch together!]). Please act naturally and dynamically based on the day and time. If a user asks for a reminder, it will be sent to them. If you generate proactive plans, they go to the master account.`
+    }
+
     this.airiClient.send({
       type: 'input:text',
       data: {
@@ -876,8 +1382,8 @@ export class QQAdapter {
         },
         contextUpdates: [{
           strategy: ContextUpdateStrategy.AppendSelf,
-          text: contextNotice,
-          content: contextNotice,
+          text: finalContextNotice,
+          content: finalContextNotice,
           metadata: {
             qq: context,
           },
@@ -891,7 +1397,7 @@ export class QQAdapter {
   private async handleAiriOutput(event: {
     data: AiriOutputEventData
   }): Promise<void> {
-    if (!this.moduleEnabled || this.method !== 'official')
+    if (!this.moduleEnabled)
       return
 
     const outputInputData = event.data['gen-ai:chat']?.input?.data
@@ -918,26 +1424,153 @@ export class QQAdapter {
 
     log.log(`[AIRI->QQ:text] ${content}`)
 
+    let finalContent = content
+    if (this.aiGirlfriendMode) {
+      const scheduleMatch = /\[SCHEDULE:(\d{2}:\d{2}):(.+?)\]/i.exec(finalContent)
+      if (scheduleMatch) {
+        const time = scheduleMatch[1]
+        const msg = scheduleMatch[2]
+        // Default to current master account if it's a schedule task, or we could pass userOpenId from context
+        const targetUserId = qqContext.kind === 'c2c' && qqContext.userOpenId ? qqContext.userOpenId : (this.method === 'napcat' ? this.napcatMasterUserId : this.officialMasterUserId)
+        if (targetUserId) {
+          this.scheduledTasks.push({ time, message: msg.trim(), targetUserId, targetMethod: this.method as 'official' | 'napcat' })
+          log.log(`Scheduled task for ${time}: ${msg} to user ${targetUserId}`)
+        }
+        else {
+          log.warn('Scheduled task failed: no target user id available')
+        }
+        finalContent = finalContent.replace(scheduleMatch[0], '').trim()
+        if (!finalContent)
+          return // If the message was only a schedule command, don't send anything
+      }
+    }
+
     const turnKey = `${qqContext.kind}:${qqContext.messageId}`
     if (this.markRecent(this.recentlyRepliedMessageIds, turnKey, 10 * 60_000)) {
       log.warn(`Skipped duplicate AIRI reply turn for QQ: kind=${qqContext.kind}, messageId=${qqContext.messageId}`)
       return
     }
 
-    const replyFingerprint = `${qqContext.kind}:${qqContext.messageId}:${content}`
+    const replyFingerprint = `${qqContext.kind}:${qqContext.messageId}:${finalContent}`
     if (this.isDuplicateReply(replyFingerprint)) {
       log.warn(`Skipped duplicate AIRI reply for QQ: kind=${qqContext.kind}, messageId=${qqContext.messageId}`)
       return
     }
 
     try {
-      log.debug('[AIRI<-] output:text', { text: content })
-      log.log(`Received AIRI reply for QQ: kind=${qqContext.kind}, messageId=${qqContext.messageId}, len=${content.length}`)
+      log.debug('[AIRI<-] output:text', { text: finalContent })
+      log.log(`Received AIRI reply for QQ: kind=${qqContext.kind}, messageId=${qqContext.messageId}, len=${finalContent.length}`)
+
+      if (this.method as string === 'napcat' && this.napcatClient) {
+        let text = finalContent
+        let emojiContext: string | null = null
+
+        // Temporarily extract [EMOJI:context]
+        const emojiMatch = /\[EMOJI:([\w-]+)\]/i.exec(text)
+        if (emojiMatch) {
+          emojiContext = emojiMatch[1]
+          text = text.replace(emojiMatch[0], '').trim()
+        }
+
+        // Randomly override behavior if AI Girlfriend mode is on
+        let useVoice = false
+        if (this.aiGirlfriendMode) {
+          const rand = Math.random()
+          if (rand < 0.33 && this.ttsConfig) {
+            useVoice = true // 33% chance to send voice if TTS configured
+          }
+        }
+
+        const chunks = limitReplyChunks(splitMessage(text), 5)
+        for (const chunk of chunks) {
+          if (chunk.trim()) {
+            if (useVoice) {
+              const audio = await this.generateSpeechAudio(chunk, this.ttsConfig!)
+              if (audio) {
+                const filePath = await this.writeTempAudioFile(audio, 'mp3')
+                const fileUrl = `file://${filePath}`
+                if (qqContext.kind === 'group' && qqContext.groupOpenId) {
+                  await this.napcatClient.sendGroupMsg(Number(qqContext.groupOpenId), [{ type: 'record', data: { file: fileUrl } }])
+                }
+                else if (qqContext.kind === 'c2c' && qqContext.userOpenId) {
+                  await this.napcatClient.sendPrivateMsg(Number(qqContext.userOpenId), [{ type: 'record', data: { file: fileUrl } }])
+                }
+                // Try to safe unlink after sending
+                setTimeout(() => this.safeUnlink(filePath), 10000)
+                continue
+              }
+            }
+
+            if (qqContext.kind === 'group' && qqContext.groupOpenId) {
+              await this.napcatClient.sendGroupMsg(Number(qqContext.groupOpenId), [{ type: 'text', data: { text: chunk } }])
+            }
+            else if (qqContext.kind === 'c2c' && qqContext.userOpenId) {
+              await this.napcatClient.sendPrivateMsg(Number(qqContext.userOpenId), [{ type: 'text', data: { text: chunk } }])
+            }
+          }
+        }
+
+        if (emojiContext) {
+          const imagePath = await this.emojiManager.pickRandomImage(emojiContext)
+          if (imagePath) {
+            const delay = Math.floor(Math.random() * 500) + 500
+            await new Promise(resolve => setTimeout(resolve, delay))
+
+            const fileUrl = `file://${imagePath}`
+            if (qqContext.kind === 'group' && qqContext.groupOpenId) {
+              await this.napcatClient.sendGroupMsg(Number(qqContext.groupOpenId), [{ type: 'image', data: { file: fileUrl } }])
+            }
+            else if (qqContext.kind === 'c2c' && qqContext.userOpenId) {
+              await this.napcatClient.sendPrivateMsg(Number(qqContext.userOpenId), [{ type: 'image', data: { file: fileUrl } }])
+            }
+          }
+        }
+        return
+      }
+
       const accessToken = await this.ensureAccessToken()
-      const chunks = limitReplyChunks(splitMessage(content), 5)
+      const chunks = limitReplyChunks(splitMessage(finalContent), 5)
       log.log(`Sending QQ reply in ${chunks.length} chunk(s)`)
+
+      // If AI Girlfriend mode is on, we might randomly force voice mode or append emoji
+      let forceVoice = false
+
+      if (this.aiGirlfriendMode) {
+        const rand = Math.random()
+        if (rand < 0.33) {
+          forceVoice = true
+        }
+        else if (rand < 0.66) {
+          // We could send an emoji here, but official QQ emoji sending via URL requires uploading.
+          // For simplicity in Official, we just don't do random emoji unless requested.
+        }
+      }
+
+      // Temporarily extract [EMOJI:context] for Official as well
+      const emojiMatch = /\[EMOJI:[\w-]+\]/i.exec(finalContent)
+      if (emojiMatch) {
+        finalContent = finalContent.replace(emojiMatch[0], '').trim()
+        if (chunks.length === 1)
+          chunks[0] = finalContent // update single chunk
+      }
+
       for (const chunk of chunks) {
-        await this.sendQQReply(accessToken, qqContext, chunk)
+        if (!chunk.trim())
+          continue
+
+        const currentMode = forceVoice ? 'voice' : this.voiceReplyMode
+        if (currentMode === 'voice' || currentMode === 'both') {
+          const key = `${qqContext.kind}:${qqContext.messageId}`
+          void this.enqueueVoiceSend(key, async () => {
+            await this.generateAndSendVoiceOrFallback(accessToken, qqContext, chunk, currentMode)
+          })
+          if (currentMode === 'both') {
+            await this.sendQQText(accessToken, qqContext, chunk)
+          }
+        }
+        else {
+          await this.sendQQText(accessToken, qqContext, chunk)
+        }
       }
     }
     catch (error) {
@@ -1169,14 +1802,20 @@ export class QQAdapter {
       : `/v2/groups/${context.groupOpenId}/messages`
 
     const msgSeq = this.nextReplySeq(context)
-    await this.qqApiRequest(accessToken, 'POST', msgPath, {
+
+    const ops: any = {
       msg_type: 7,
       msg_seq: msgSeq,
-      msg_id: context.messageId,
       media: {
         file_info: fileInfo,
       },
-    })
+    }
+
+    if (context.messageId && !context.messageId.startsWith('proactive-')) {
+      ops.msg_id = context.messageId
+    }
+
+    await this.qqApiRequest(accessToken, 'POST', msgPath, ops)
   }
 
   private async qqApiRequestJson<T>(accessToken: string, method: 'POST' | 'GET', path: string, body?: unknown): Promise<T> {
@@ -1241,7 +1880,7 @@ export class QQAdapter {
         {
           const msgSeq = this.nextReplySeq(context)
           log.log(`正在进行文本私聊发送，这是调试日志 qq用户openid=${context.userOpenId}, 消息id=${context.messageId}, 序列id，消息去重=${msgSeq}, len=${normalizedContent.length}`)
-          let ops: any = {
+          const ops: any = {
             content: normalizedContent,
             msg_type: 0,
             stream: {
@@ -1250,12 +1889,9 @@ export class QQAdapter {
             },
           }
 
-          if (context.messageId) {
-            ops = {
-              ...ops,
-              msg_seq: msgSeq,
-              msg_id: context.messageId,
-            }
+          if (context.messageId && !context.messageId.startsWith('proactive-')) {
+            ops.msg_seq = msgSeq
+            ops.msg_id = context.messageId
           }
           await this.qqApiRequest(accessToken, 'POST', `/v2/users/${context.userOpenId}/messages`, ops)
         }
@@ -1267,24 +1903,37 @@ export class QQAdapter {
         {
           const msgSeq = this.nextReplySeq(context)
           log.log(`Sending QQ Group message: groupOpenId=${context.groupOpenId}, replyTo=${context.messageId}, seq=${msgSeq}, len=${normalizedContent.length}`)
-          await this.qqApiRequest(accessToken, 'POST', `/v2/groups/${context.groupOpenId}/messages`, {
+
+          const groupOps: any = {
             content: normalizedContent,
             msg_type: 0,
             msg_seq: msgSeq,
-            msg_id: context.messageId,
-          })
+          }
+
+          if (context.messageId && !context.messageId.startsWith('proactive-')) {
+            groupOps.msg_id = context.messageId
+          }
+
+          await this.qqApiRequest(accessToken, 'POST', `/v2/groups/${context.groupOpenId}/messages`, groupOps)
         }
         log.log('QQ Group message sent successfully')
         return
-      case 'channel':
+      case 'channel': {
         if (!context.channelId)
           return
         log.log(`Sending QQ Channel message: channelId=${context.channelId}, replyTo=${context.messageId}, len=${normalizedContent.length}`)
-        await this.qqApiRequest(accessToken, 'POST', `/channels/${context.channelId}/messages`, {
+
+        const channelOps: any = {
           content: normalizedContent,
-          msg_id: context.messageId,
-        })
+        }
+
+        if (context.messageId && !context.messageId.startsWith('proactive-')) {
+          channelOps.msg_id = context.messageId
+        }
+
+        await this.qqApiRequest(accessToken, 'POST', `/channels/${context.channelId}/messages`, channelOps)
         log.log('QQ Channel message sent successfully')
+      }
     }
   }
 

@@ -55,13 +55,23 @@ export const useQQStore = defineStore('qq', () => {
   const method = useLocalStorageManualReset<QQConnectionMethod>('settings/qq/method', 'official')
   const officialAppId = useLocalStorageManualReset<string>('settings/qq/official-app-id', '')
   const officialAppSecret = useLocalStorageManualReset<string>('settings/qq/official-app-secret', '')
+  const lastOfficialAppId = useLocalStorageManualReset<string>('settings/qq/last-official-app-id', '')
+  const officialMasterUserId = useLocalStorageManualReset<string>('settings/qq/official-master-user-id', '')
+
   const napcatWsUrl = useLocalStorageManualReset<string>('settings/qq/napcat/ws-url', '')
+  const napcatAccessToken = useLocalStorageManualReset<string>('settings/qq/napcat/access-token', '')
+  const napcatGroupAtOnly = useLocalStorageManualReset<boolean>('settings/qq/napcat/group-at-only', true)
+  const napcatMasterUserId = useLocalStorageManualReset<string>('settings/qq/napcat/master-user-id', '')
+
+  const aiGirlfriendMode = useLocalStorageManualReset<boolean>('settings/qq/ai-girlfriend-mode', false)
+
   const voiceReplyMode = useLocalStorageManualReset<QQVoiceReplyMode>('settings/qq/voice-reply-mode', 'text')
   const voiceGenerationStatus = ref<QQVoiceGenerationStatus>('idle')
   const voiceGenerationLastMessage = ref('')
   const connectionStatus = ref<'idle' | 'connecting' | 'connected' | 'error'>('idle')
   const connectionMessage = ref('')
   const connectionError = ref('')
+  const emojiServerPort = ref<number | null>(null)
   const runtimeLogs = ref<QQRuntimeLogEntry[]>([])
   let runtimeLogCursor = 0
   let runtimeLogsPollTimer: ReturnType<typeof setInterval> | null = null
@@ -74,25 +84,7 @@ export const useQQStore = defineStore('qq', () => {
   const napcatWsReady = computed(() => napcatWsUrl.value.trim().length > 0)
 
   function isConnectionConfigReady() {
-    if (!enabled.value)
-      return false
-
-    return method.value === 'official'
-      ? officialCredentialsReady.value
-      : napcatWsReady.value
-  }
-
-  async function waitForConnectionConfigReady(timeoutMs = 5000, intervalMs = 250) {
-    const deadline = Date.now() + timeoutMs
-
-    while (Date.now() < deadline) {
-      if (isConnectionConfigReady())
-        return true
-
-      await new Promise(resolve => setTimeout(resolve, intervalMs))
-    }
-
-    return isConnectionConfigReady()
+    return true // Allow saving settings even if incomplete to start emoji server
   }
 
   function appendRuntimeLog(level: QQLogLevel, message: string, at?: string) {
@@ -261,9 +253,21 @@ export const useQQStore = defineStore('qq', () => {
       officialAppId: officialAppId.value,
       officialAppSecret: officialAppSecret.value,
       officialToken,
-      napcatWsUrl: napcatWsUrl.value,
+      officialMasterUserId: officialMasterUserId.value,
+      napcat: {
+        baseUrl: napcatWsUrl.value,
+        accessToken: napcatAccessToken.value,
+        groupAtOnly: napcatGroupAtOnly.value,
+        masterUserId: napcatMasterUserId.value,
+        reconnect: {
+          enable: true,
+          attempts: 10,
+          delay: 5000,
+        },
+      },
       voiceReplyMode: voiceReplyMode.value,
       tts: tts || undefined,
+      aiGirlfriendMode: aiGirlfriendMode.value,
     }
 
     if (!enabled.value) {
@@ -338,6 +342,19 @@ export const useQQStore = defineStore('qq', () => {
     if (identity !== 'qq-bot' && identity !== 'qq')
       return
 
+    if (event.data.details && typeof event.data.details.emojiServerPort === 'number') {
+      emojiServerPort.value = event.data.details.emojiServerPort
+    }
+
+    if (event.data.details && event.data.details.masterUserId) {
+      if (event.data.details.method === 'napcat') {
+        napcatMasterUserId.value = String(event.data.details.masterUserId)
+      }
+      else if (event.data.details.method === 'official') {
+        officialMasterUserId.value = String(event.data.details.masterUserId)
+      }
+    }
+
     if (event.data.phase === 'ready') {
       clearConnectionTimeout()
       connectionStatus.value = 'connected'
@@ -369,28 +386,37 @@ export const useQQStore = defineStore('qq', () => {
   })
 
   const configured = computed(() => {
-    return connectionStatus.value === 'connected'
+    // We treat the module as configured as long as it has been touched/enabled.
+    // This allows the Emoji manager to be visible without full connection.
+    return enabled.value
   })
 
-  async function initializeAutoConnect() {
-    if (!enabled.value)
-      return
+  function initializeAutoConnect() {
+    let debounceTimer: ReturnType<typeof setTimeout>
 
-    if (!isConnectionConfigReady()) {
-      const ready = await waitForConnectionConfigReady()
-      if (!ready) {
-        appendRuntimeLog('warn', 'QQ auto-connect skipped: configuration not ready yet.')
-        clearAutoConnectRetry()
-        autoConnectRetryTimer = setTimeout(() => {
-          autoConnectRetryTimer = null
-          void initializeAutoConnect()
-        }, 5000)
-        return
+    // 监听核心配置，但不监听表情包本身的变化
+    watch([
+      enabled,
+      method,
+      officialAppId,
+      officialAppSecret,
+      napcatWsUrl,
+      napcatAccessToken,
+      napcatGroupAtOnly,
+      voiceReplyMode,
+      ttsConfigured,
+      aiGirlfriendMode,
+    ], () => {
+      if (officialAppId.value !== lastOfficialAppId.value) {
+        lastOfficialAppId.value = officialAppId.value
+        officialMasterUserId.value = ''
       }
-    }
 
-    clearAutoConnectRetry()
-    await saveSettings()
+      clearTimeout(debounceTimer)
+      debounceTimer = setTimeout(() => {
+        saveSettings()
+      }, 500)
+    }, { immediate: true }) // Execute immediately on start to apply initial config
   }
 
   function resetState() {
@@ -439,12 +465,27 @@ export const useQQStore = defineStore('qq', () => {
     }
   })
 
+  const clearMasterAccount = () => {
+    if (method.value === 'napcat') {
+      napcatMasterUserId.value = ''
+    }
+    else {
+      officialMasterUserId.value = ''
+    }
+    saveSettings()
+  }
+
   return {
     enabled,
     method,
     officialAppId,
     officialAppSecret,
+    officialMasterUserId,
     napcatWsUrl,
+    napcatAccessToken,
+    napcatGroupAtOnly,
+    napcatMasterUserId,
+    aiGirlfriendMode,
     voiceReplyMode,
     voiceGenerationStatus,
     voiceGenerationLastMessage,
@@ -452,11 +493,13 @@ export const useQQStore = defineStore('qq', () => {
     connectionStatus,
     connectionMessage,
     connectionError,
+    emojiServerPort,
     runtimeLogs,
     configured,
     clearRuntimeLogs,
     initializeAutoConnect,
     saveSettings,
     resetState,
+    clearMasterAccount,
   }
 })

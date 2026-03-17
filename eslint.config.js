@@ -81,7 +81,7 @@ export default defineConfig({
     ],
   },
 }, {
-  files: ['**/*.md'],
+  files: ['**/*.md', '**/*.md/**'],
   rules: {
     'no-useless-return': 'off',
   },

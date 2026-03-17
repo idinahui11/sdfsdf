@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import { Button, FieldCheckbox, FieldInput, FieldSelect, Radio } from '@proj-airi/ui'
+import { Button, Checkbox, FieldCheckbox, FieldInput, FieldSelect, Radio } from '@proj-airi/ui'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 
+import EmojiManager from './EmojiManager.vue'
+
 import { useQQStore } from '../../stores/modules/qq'
 
 const { t } = useI18n()
 const qqStore = useQQStore()
-const { enabled, method, officialAppId, officialAppSecret, napcatWsUrl, voiceReplyMode, ttsConfigured, voiceGenerationStatus, voiceGenerationLastMessage, configured, connectionStatus, connectionMessage, connectionError, runtimeLogs } = storeToRefs(qqStore)
+const { enabled, method, officialAppId, officialAppSecret, napcatWsUrl, napcatAccessToken, voiceReplyMode, ttsConfigured, voiceGenerationStatus, voiceGenerationLastMessage, configured, connectionStatus, connectionMessage, connectionError, runtimeLogs } = storeToRefs(qqStore)
+const { napcatGroupAtOnly, officialMasterUserId, napcatMasterUserId, aiGirlfriendMode } = storeToRefs(qqStore)
+
+const currentMasterUserId = computed(() => {
+  return method.value === 'napcat' ? napcatMasterUserId.value : officialMasterUserId.value
+})
+
 const logsVisible = ref(false)
 const voiceSettingsSaving = ref(false)
 
@@ -86,13 +94,30 @@ watch(voiceReplyMode, async (next, prev) => {
       :placeholder="t('settings.pages.modules.messaging-qq.official-app-secret-placeholder')"
     />
 
-    <FieldInput
-      v-else
-      v-model="napcatWsUrl"
-      :label="t('settings.pages.modules.messaging-qq.napcat-ws-url')"
-      :description="t('settings.pages.modules.messaging-qq.napcat-ws-url-description')"
-      :placeholder="t('settings.pages.modules.messaging-qq.napcat-ws-url-placeholder')"
-    />
+    <div v-else class="flex flex-col gap-4">
+      <FieldInput
+        v-model="napcatWsUrl"
+        :label="t('settings.pages.modules.messaging-qq.napcat-ws-url')"
+        :description="t('settings.pages.modules.messaging-qq.napcat-ws-url-description')"
+        :placeholder="t('settings.pages.modules.messaging-qq.napcat-ws-url-placeholder')"
+      />
+
+      <FieldInput
+        v-model="napcatAccessToken"
+        :label="t('settings.pages.modules.messaging-qq.napcat-access-token.label')"
+        :description="t('settings.pages.modules.messaging-qq.napcat-access-token.description')"
+        :placeholder="t('settings.pages.modules.messaging-qq.napcat-access-token.placeholder')"
+        type="password"
+      />
+
+      <div class="flex items-center gap-4 py-2">
+        <Checkbox v-model="napcatGroupAtOnly" />
+        <div class="flex flex-col">
+          <span class="text-sm font-medium">{{ t('settings.pages.modules.messaging-qq.napcat-group-at-only.label') }}</span>
+          <span class="text-xs text-neutral-500">{{ t('settings.pages.modules.messaging-qq.napcat-group-at-only.description') }}</span>
+        </div>
+      </div>
+    </div>
 
     <div v-if="method === 'official'" flex="~ col gap-3">
       <div flex="~ col gap-1">
@@ -111,6 +136,7 @@ watch(voiceReplyMode, async (next, prev) => {
           name="qq-voice-reply-mode"
           value="both"
           :title="t('settings.pages.modules.messaging-qq.voice-reply-modes.both')"
+          :disabled="aiGirlfriendMode"
         />
         <Radio
           id="qq-voice-reply-voice"
@@ -118,6 +144,7 @@ watch(voiceReplyMode, async (next, prev) => {
           name="qq-voice-reply-mode"
           value="voice"
           :title="t('settings.pages.modules.messaging-qq.voice-reply-modes.voice')"
+          :disabled="aiGirlfriendMode"
         />
         <Radio
           id="qq-voice-reply-text"
@@ -125,6 +152,7 @@ watch(voiceReplyMode, async (next, prev) => {
           name="qq-voice-reply-mode"
           value="text"
           :title="t('settings.pages.modules.messaging-qq.voice-reply-modes.text')"
+          :disabled="aiGirlfriendMode"
         />
       </div>
 
@@ -226,6 +254,47 @@ watch(voiceReplyMode, async (next, prev) => {
 
     <div v-if="connectionStatus === 'error'" class="mt-4 rounded-lg bg-red-100 p-4 text-red-800">
       {{ connectionError || t('settings.pages.modules.messaging-qq.connection-error') }}
+    </div>
+
+    <!-- Master Account Section -->
+    <div class="mt-4 border-t pt-4">
+      <h3 class="mb-2 text-lg font-medium">
+        {{ t('settings.pages.modules.messaging-qq.master-account.title') }}
+      </h3>
+      <div class="mb-4 text-sm text-neutral-500">
+        {{ t('settings.pages.modules.messaging-qq.master-account.description') }}
+      </div>
+
+      <div class="flex items-center gap-4">
+        <div class="text-sm">
+          <span class="mr-2 font-medium">{{ t('settings.pages.modules.messaging-qq.master-account.status') }}:</span>
+          <span v-if="currentMasterUserId" class="text-green-600 font-mono">{{ currentMasterUserId }}</span>
+          <span v-else class="text-amber-600">{{ t('settings.pages.modules.messaging-qq.master-account.not-bound') }}</span>
+        </div>
+        <Button v-if="currentMasterUserId" variant="secondary" size="sm" @click="qqStore.clearMasterAccount()">
+          {{ t('settings.pages.modules.messaging-qq.master-account.update-btn') }}
+        </Button>
+      </div>
+
+      <!-- AI Girlfriend Mode -->
+      <div v-if="currentMasterUserId" class="mt-4 flex items-center gap-4 border-t border-neutral-100 py-2 dark:border-neutral-800">
+        <Checkbox v-model="aiGirlfriendMode" />
+        <div class="flex flex-col">
+          <span class="text-sm font-medium">{{ t('settings.pages.modules.messaging-qq.ai-girlfriend.label') }}</span>
+          <span class="text-xs text-neutral-500">{{ t('settings.pages.modules.messaging-qq.ai-girlfriend.description') }}</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Emoji Manager Section -->
+    <div v-if="configured" class="mt-4 border-t pt-4">
+      <h3 class="mb-2 text-lg font-medium">
+        {{ t('settings.pages.modules.messaging-qq.emoji-manager.title') }}
+      </h3>
+      <div class="mb-4 text-sm text-neutral-500">
+        {{ t('settings.pages.modules.messaging-qq.emoji-manager.description') }}
+      </div>
+      <EmojiManager />
     </div>
 
     <div v-if="logsVisible" class="mt-4 border border-neutral-200 rounded-lg bg-neutral-50 p-3 text-sm dark:border-neutral-700 dark:bg-neutral-900">

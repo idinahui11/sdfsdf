@@ -407,6 +407,42 @@ pages:
       napcat-ws-url: NapCat WebSocket URL
       napcat-ws-url-description: WebSocket endpoint exposed by NapCat
       napcat-ws-url-placeholder: Enter NapCat WebSocket URL, e.g. ws://127.0.0.1:3001
+      napcat-access-token:
+        label: NapCat Access Token
+        description: Access token for NapCat API
+        placeholder: Enter token
+      napcat-group-at-only:
+        label: Only process @me in group chats
+        description: When enabled, only messages mentioning the bot will be processed in group chats (official bot default behavior)
+      master-account:
+        title: Master Account Binding
+        description: Please send `#绑定主账号` in a private message to the bot. Once bound, the AI can push proactive messages without waiting for a trigger. Official bot clears this when AppID changes, Napcat retains it.
+        status: Current Master
+        not-bound: 'Not bound, please send #绑定主账号 via PM'
+        update-btn: Rebind (Clear current record)
+      ai-girlfriend:
+        label: AI Girlfriend Mode
+        description: When enabled, overrides fixed voice settings, randomly replying with text/voice/emojis. The AI will autonomously schedule multiple proactive messages throughout the day based on date and time. If you ask AI for a reminder via QQ, it will push to that user, while AI's own proactive plans are pushed to the master account.
+      emoji-manager:
+        title: Emoji Manager
+        description: Manage your emojis here without connecting to QQ. Folder names will be submitted to the LLM as emotion names, allowing the AI to autonomously select the appropriate type of emoji for the current state (e.g., "happy", "angry").
+        server-not-connected: Emoji server not connected. Please ensure QQ Bot module is enabled.
+        new-context-folder:
+          label: New Context Folder
+          placeholder: e.g. happy, angry
+        create-folder: Create
+        images-in-context: 'Images in "{context}"'
+        upload-image: Upload Image
+        uploading: Uploading...
+        no-images: No images yet. Upload one!
+        delete: Delete
+        folder-created: Folder created
+        failed-create-folder: Failed to create folder
+        failed-load-emojis: Failed to load emoji folders
+        image-uploaded: Image uploaded
+        upload-failed: Upload failed
+        image-deleted: Image deleted
+        failed-delete-image: Failed to delete image
       voice-reply-mode: Reply Send Mode
       voice-reply-mode-description: Choose how replies are sent. Falls back to text when speech is not configured.
       voice-reply-modes:
