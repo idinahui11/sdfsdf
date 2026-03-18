@@ -115,6 +115,8 @@ So the loading pipeline now carries a request sequence:
 const requestId = invalidatePendingLoads()
 if (!isLoadRequestCurrent(requestId))
   return
+
+commitCurrentLoad(requestId)
 ```
 
 That pattern appears throughout the VRM loading flow:

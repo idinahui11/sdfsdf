@@ -3,8 +3,7 @@ import type { AnimatableObject } from 'animejs'
 
 import { useLocalStorage, useWindowSize } from '@vueuse/core'
 import { createAnimatable } from 'animejs'
-import { useData } from 'vitepress'
-import { computed, onMounted, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
+import { onMounted, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import homeBackgroundChristmas20251224 from '../assets/home-cover-2025-12-24-bg.avif'
@@ -18,11 +17,6 @@ import ParallaxCover from './ParallaxCover.vue'
 import ParallaxCoverChristmas20251224 from './ParallaxCoverChristmas20251224.vue'
 import ParallaxCoverHalloween20251029 from './ParallaxCoverHalloween20251029.vue'
 import Snowfall from './Snowfall.vue'
-
-import {
-  isBetweenChristmasAndHalfOfJanuary,
-  isBetweenHalloweenAndHalfOfNovember,
-} from '../composables/date'
 
 const heroRef = useTemplateRef<HTMLDivElement>('hero')
 
@@ -91,13 +85,6 @@ watchEffect((onCleanup) => {
     }
   }
 })
-
-const isShowHalloween = isBetweenHalloweenAndHalfOfNovember(new Date())
-const isShowChristmas = isBetweenChristmasAndHalfOfJanuary(new Date())
-
-const { theme, frontmatter } = useData()
-
-const buttons = computed(() => theme.value.homepage?.buttons || [])
 </script>
 
 <template>
