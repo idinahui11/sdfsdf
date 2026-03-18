@@ -122,16 +122,3 @@ plugins-development
 
 apps/stage-pocket/ios/buildServer.json
 .ghfs/
-
-node_modules/
-
-.pnpm-store/
-
-
-# Agents
-skills-lock.json
-
-# Env
-.env
-
-**/db.json
