@@ -116,6 +116,7 @@ export function convertProviderDefinitionToMetadata(
     iconColor: definition.iconColor,
     iconImage: definition.iconImage,
     isAvailableBy: definition.isAvailableBy,
+    onboardingFields: definition.onboardingFields?.({ t }),
     defaultOptions: () => {
       if (Object.keys(schemaDefaults).length > 0) {
         return { ...schemaDefaults }
