@@ -129,7 +129,6 @@ node_modules/
 
 
 # Agents
-.agents/
 skills-lock.json
 
 # Env
