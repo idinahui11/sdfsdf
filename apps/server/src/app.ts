@@ -1,9 +1,14 @@
+import type Redis from 'ioredis'
+
+import type { Env } from './libs/env'
+import type { OtelInstance } from './libs/otel'
 import type { HonoEnv } from './types/hono'
 
 import process from 'node:process'
 
 import { initLogger, LoggerFormat, LoggerLevel, useLogger } from '@guiiai/logg'
 import { serve } from '@hono/node-server'
+import { createNodeWebSocket } from '@hono/node-ws'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
@@ -14,33 +19,67 @@ import { createAuth } from './libs/auth'
 import { createDrizzle, migrateDatabase } from './libs/db'
 import { parsedEnv } from './libs/env'
 import { initOtel } from './libs/otel'
+import { createRedis } from './libs/redis'
 import { sessionMiddleware } from './middlewares/auth'
 import { otelMiddleware } from './middlewares/otel'
 import { createCharacterRoutes } from './routes/characters'
+import { createChatWsHandlers } from './routes/chat-ws'
 import { createChatRoutes } from './routes/chats'
+import { createFluxRoutes } from './routes/flux'
 import { createProviderRoutes } from './routes/providers'
+import { createStripeRoutes } from './routes/stripe'
+import { createV1CompletionsRoutes } from './routes/v1completions'
 import { createCharacterService } from './services/characters'
 import { createChatService } from './services/chats'
+import { createConfigKVService } from './services/config-kv'
+import { createFluxService } from './services/flux'
+import { createFluxAuditService } from './services/flux-audit'
+import { createFluxWriteBack } from './services/flux-write-back'
 import { createProviderService } from './services/providers'
-import { ApiError, createInternalError } from './utils/error'
+import { createRequestLogService } from './services/request-log'
+import { createStripeService } from './services/stripe'
+import { ApiError, createInternalError, createUnauthorizedError } from './utils/error'
 import { getTrustedOrigin } from './utils/origin'
 
 type AuthService = ReturnType<typeof createAuth>
 type CharacterService = ReturnType<typeof createCharacterService>
 type ChatService = ReturnType<typeof createChatService>
 type ProviderService = ReturnType<typeof createProviderService>
-
-type OtelMetrics = ReturnType<typeof initOtel>
+type FluxService = ReturnType<typeof createFluxService>
+type ConfigKVService = ReturnType<typeof createConfigKVService>
+type RequestLogService = ReturnType<typeof createRequestLogService>
+type StripeDBService = ReturnType<typeof createStripeService>
+type FluxAuditService = ReturnType<typeof createFluxAuditService>
 
 interface AppDeps {
   auth: AuthService
   characterService: CharacterService
   chatService: ChatService
   providerService: ProviderService
-  otel: OtelMetrics | null
+  fluxService: FluxService
+  fluxAuditService: FluxAuditService
+  requestLogService: RequestLogService
+  stripeService: StripeDBService
+  configKV: ConfigKVService
+  redis: Redis
+  env: Env
+  otel: OtelInstance | null
 }
 
-function buildApp({ auth, characterService, chatService, providerService, otel }: AppDeps) {
+function buildApp({
+  auth,
+  characterService,
+  chatService,
+  providerService,
+  fluxService,
+  fluxAuditService,
+  requestLogService,
+  stripeService,
+  configKV,
+  redis,
+  env,
+  otel,
+}: AppDeps) {
   const logger = useLogger('app').useGlobalConfig()
 
   const app = new Hono<HonoEnv>()
@@ -54,10 +93,28 @@ function buildApp({ auth, characterService, chatService, providerService, otel }
     .use(honoLogger())
 
   if (otel) {
-    app.use('*', otelMiddleware(otel))
+    app.use('*', otelMiddleware(otel.http))
   }
 
-  return app
+  // WebSocket setup — must be registered BEFORE bodyLimit middleware
+  const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app })
+  const chatWsSetup = createChatWsHandlers(chatService, redis, otel?.engagement ?? null)
+
+  app.get('/ws/chat', upgradeWebSocket(async (c) => {
+    const token = c.req.query('token')
+    if (!token) {
+      throw createUnauthorizedError('Missing token')
+    }
+    const session = await auth.api.getSession({
+      headers: new Headers({ Authorization: `Bearer ${token}` }),
+    })
+    if (!session?.user) {
+      throw createUnauthorizedError('Invalid token')
+    }
+    return chatWsSetup(session.user.id)
+  }))
+
+  const builtApp = app
     .use('*', sessionMiddleware(auth))
     .use('*', bodyLimit({ maxSize: 1024 * 1024 }))
     .onError((err, c) => {
@@ -104,16 +161,33 @@ function buildApp({ auth, characterService, chatService, providerService, otel }
      * Chat routes are handled by the chat service.
      */
     .route('/api/chats', createChatRoutes(chatService))
+
+    /**
+     * V1 routes for official provider.
+     */
+    .route('/api/v1', createV1CompletionsRoutes(fluxService, configKV, requestLogService, otel?.llm ?? null))
+
+    /**
+     * Flux routes.
+     */
+    .route('/api/flux', createFluxRoutes(fluxService, fluxAuditService))
+
+    /**
+     * Stripe routes.
+     */
+    .route('/api/stripe', createStripeRoutes(fluxService, stripeService, configKV, env, otel?.revenue))
+
+  return { app: builtApp, injectWebSocket }
 }
 
-export type AppType = ReturnType<typeof buildApp>
+export type AppType = ReturnType<typeof buildApp>['app']
 
 async function createApp() {
   initLogger(LoggerLevel.Debug, LoggerFormat.Pretty)
   injeca.setLogger(createLoggLogger(useLogger('injeca').useGlobalConfig()))
   const logger = useLogger('app').useGlobalConfig()
 
-  const otel = injeca.provide('otel', {
+  const otel = injeca.provide('libs:otel', {
     dependsOn: { env: parsedEnv, lifecycle },
     build: ({ dependsOn }) => {
       const o = initOtel(dependsOn.env)
@@ -125,7 +199,7 @@ async function createApp() {
     },
   })
 
-  const db = injeca.provide('services:db', {
+  const db = injeca.provide('datastore:db', {
     dependsOn: { env: parsedEnv, lifecycle },
     build: async ({ dependsOn }) => {
       const { db: dbInstance, pool } = createDrizzle(dependsOn.env.DATABASE_URL)
@@ -139,14 +213,29 @@ async function createApp() {
     },
   })
 
+  const redis = injeca.provide('datastore:redis', {
+    dependsOn: { env: parsedEnv },
+    build: async ({ dependsOn }) => {
+      const redisInstance = createRedis(dependsOn.env.REDIS_URL)
+      await redisInstance.connect()
+      logger.log('Connected to Redis')
+      return redisInstance
+    },
+  })
+
+  const configKV = injeca.provide('datastore:configKV', {
+    dependsOn: { redis },
+    build: ({ dependsOn }) => createConfigKVService(dependsOn.redis),
+  })
+
   const auth = injeca.provide('services:auth', {
-    dependsOn: { db, env: parsedEnv },
-    build: ({ dependsOn }) => createAuth(dependsOn.db, dependsOn.env),
+    dependsOn: { db, env: parsedEnv, otel },
+    build: ({ dependsOn }) => createAuth(dependsOn.db, dependsOn.env, dependsOn.otel?.auth),
   })
 
   const characterService = injeca.provide('services:characters', {
-    dependsOn: { db },
-    build: ({ dependsOn }) => createCharacterService(dependsOn.db),
+    dependsOn: { db, otel },
+    build: ({ dependsOn }) => createCharacterService(dependsOn.db, dependsOn.otel?.engagement),
   })
 
   const providerService = injeca.provide('services:providers', {
@@ -155,27 +244,88 @@ async function createApp() {
   })
 
   const chatService = injeca.provide('services:chats', {
+    dependsOn: { db, otel },
+    build: ({ dependsOn }) => createChatService(dependsOn.db, dependsOn.otel?.engagement),
+  })
+
+  const stripeService = injeca.provide('services:stripe', {
     dependsOn: { db },
-    build: ({ dependsOn }) => createChatService(dependsOn.db),
+    build: ({ dependsOn }) => createStripeService(dependsOn.db),
+  })
+
+  const fluxAuditService = injeca.provide('services:fluxAudit', {
+    dependsOn: { db },
+    build: ({ dependsOn }) => createFluxAuditService(dependsOn.db),
+  })
+
+  const fluxService = injeca.provide('services:flux', {
+    dependsOn: { db, redis, configKV, fluxAuditService, otel },
+    build: ({ dependsOn }) => createFluxService(dependsOn.db, dependsOn.redis, dependsOn.configKV, dependsOn.fluxAuditService, dependsOn.otel?.revenue),
+  })
+
+  const requestLogService = injeca.provide('services:requestLog', {
+    dependsOn: { db },
+    build: ({ dependsOn }) => createRequestLogService(dependsOn.db),
+  })
+
+  const fluxWriteBack = injeca.provide('services:fluxWriteBack', {
+    dependsOn: { db, lifecycle },
+    build: ({ dependsOn }) => {
+      const wb = createFluxWriteBack(dependsOn.db)
+      wb.start()
+      dependsOn.lifecycle.appHooks.onStop(async () => {
+        wb.stop()
+        await wb.flush()
+      })
+      return wb
+    },
   })
 
   await injeca.start()
-  const resolved = await injeca.resolve({ auth, characterService, chatService, providerService, otel })
-  const app = buildApp({
+  const resolved = await injeca.resolve({
+    auth,
+    characterService,
+    chatService,
+    providerService,
+    fluxService,
+    fluxAuditService,
+    requestLogService,
+    stripeService,
+    configKV,
+    redis,
+    env: parsedEnv,
+    otel,
+    fluxWriteBack,
+  })
+  const { app, injectWebSocket } = buildApp({
     auth: resolved.auth,
     characterService: resolved.characterService,
     chatService: resolved.chatService,
     providerService: resolved.providerService,
+    fluxService: resolved.fluxService,
+    fluxAuditService: resolved.fluxAuditService,
+    requestLogService: resolved.requestLogService,
+    stripeService: resolved.stripeService,
+    configKV: resolved.configKV,
+    redis: resolved.redis,
+    env: resolved.env,
     otel: resolved.otel,
   })
 
-  logger.withFields({ port: 3000 }).log('Server started')
+  logger.withFields({ hostname: resolved.env.HOST, port: resolved.env.PORT }).log('Server started')
 
-  return app
+  return {
+    app,
+    injectWebSocket,
+    port: Number(resolved.env.PORT),
+    hostname: resolved.env.HOST,
+  }
 }
 
 // eslint-disable-next-line antfu/no-top-level-await
-serve(await createApp())
+const { app: honoApp, injectWebSocket, port, hostname } = await createApp()
+const server = serve({ fetch: honoApp.fetch, port, hostname })
+injectWebSocket(server)
 
 function handleError(error: unknown, type: string) {
   useLogger().withError(error).error(type)

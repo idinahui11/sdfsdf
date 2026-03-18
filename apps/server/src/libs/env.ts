@@ -7,14 +7,22 @@ import { injeca } from 'injeca'
 import { nonEmpty, object, optional, parse, pipe, string } from 'valibot'
 
 const EnvSchema = object({
+  HOST: optional(string(), '0.0.0.0'),
+  PORT: optional(string(), '3000'),
+
   API_SERVER_URL: optional(string(), 'http://localhost:3000'),
+  CLIENT_URL: optional(string(), 'https://airi.moerui.ai'),
 
   DATABASE_URL: pipe(string(), nonEmpty('DATABASE_URL is required')),
+  REDIS_URL: pipe(string(), nonEmpty('REDIS_URL is required')),
 
   AUTH_GOOGLE_CLIENT_ID: pipe(string(), nonEmpty('AUTH_GOOGLE_CLIENT_ID is required')),
   AUTH_GOOGLE_CLIENT_SECRET: pipe(string(), nonEmpty('AUTH_GOOGLE_CLIENT_SECRET is required')),
   AUTH_GITHUB_CLIENT_ID: pipe(string(), nonEmpty('AUTH_GITHUB_CLIENT_ID is required')),
   AUTH_GITHUB_CLIENT_SECRET: pipe(string(), nonEmpty('AUTH_GITHUB_CLIENT_SECRET is required')),
+
+  STRIPE_SECRET_KEY: optional(string()),
+  STRIPE_WEBHOOK_SECRET: optional(string()),
 
   // OpenTelemetry
   OTEL_SERVICE_NAMESPACE: optional(string(), 'airi'),

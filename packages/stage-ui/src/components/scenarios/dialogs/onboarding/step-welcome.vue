@@ -6,12 +6,26 @@ import { useI18n } from 'vue-i18n'
 
 import onboardingLogo from '../../../../assets/onboarding.avif'
 
+import { useAuthStore } from '../../../../stores/auth'
+import { useOnboardingStore } from '../../../../stores/onboarding'
+
 interface Props {
   onNext: OnboardingStepNextHandler
 }
 
 const props = defineProps<Props>()
 const { t } = useI18n()
+const authStore = useAuthStore()
+const onboardingStore = useOnboardingStore()
+
+function handleLogin() {
+  onboardingStore.showingSetup = false
+  authStore.needsLogin = true
+}
+
+function handleLocalSetup() {
+  props.onNext()
+}
 </script>
 
 <template>
@@ -46,14 +60,28 @@ const { t } = useI18n()
         {{ t('settings.dialogs.onboarding.description') }}
       </p>
     </div>
-    <Button
-      v-motion
-      :initial="{ opacity: 0 }"
-      :enter="{ opacity: 1 }"
-      :duration="500"
-      :delay="200"
-      :label="t('settings.dialogs.onboarding.start')"
-      @click="props.onNext"
-    />
+    <div flex="~ gap-3" class="flex-col md:flex-row">
+      <Button
+        v-motion
+        :initial="{ opacity: 0 }"
+        :enter="{ opacity: 1 }"
+        :duration="500"
+        :delay="200"
+        :label="t('settings.dialogs.onboarding.loginAction')"
+        class="flex-1"
+        @click="handleLogin"
+      />
+      <Button
+        v-motion
+        :initial="{ opacity: 0 }"
+        :enter="{ opacity: 1 }"
+        :duration="500"
+        :delay="250"
+        variant="secondary"
+        :label="t('settings.dialogs.onboarding.localSetup')"
+        class="flex-1"
+        @click="handleLocalSetup"
+      />
+    </div>
   </div>
 </template>
