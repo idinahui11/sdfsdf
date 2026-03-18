@@ -3,8 +3,8 @@ import type { AnimatableObject } from 'animejs'
 
 import { useLocalStorage, useWindowSize } from '@vueuse/core'
 import { createAnimatable } from 'animejs'
-import { onMounted, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { useData } from 'vitepress'
+import { computed, onMounted, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 
 import homeBackgroundChristmas20251224 from '../assets/home-cover-2025-12-24-bg.avif'
 // NOTICE: for unknown reasons, without `?no-inline`, the inlined SVG use in the SFC template
@@ -18,15 +18,15 @@ import ParallaxCoverChristmas20251224 from './ParallaxCoverChristmas20251224.vue
 import ParallaxCoverHalloween20251029 from './ParallaxCoverHalloween20251029.vue'
 import Snowfall from './Snowfall.vue'
 
+import {
+  isBetweenChristmasAndHalfOfJanuary,
+  isBetweenHalloweenAndHalfOfNovember,
+} from '../composables/date'
+
 const heroRef = useTemplateRef<HTMLDivElement>('hero')
 
 const shouldReduceMotion = useLocalStorage('docs:settings/reduce-motion', false)
-const { t } = useI18n()
 const { width: innerWidth, height: innerHeight } = useWindowSize({ includeScrollbar: true })
-
-function handleClickTryLive() {
-  window.location.replace('https://airi.moeru.ai/')
-}
 
 const DURATION = 1200
 const EASE = 'outSine'
@@ -85,6 +85,13 @@ watchEffect((onCleanup) => {
     }
   }
 })
+
+const isShowHalloween = isBetweenHalloweenAndHalfOfNovember(new Date())
+const isShowChristmas = isBetweenChristmasAndHalfOfJanuary(new Date())
+
+const { theme, frontmatter } = useData()
+
+const buttons = computed(() => theme.value.homepage?.buttons || [])
 </script>
 
 <template>
